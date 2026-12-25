@@ -1,12 +1,8 @@
-const DEFAULT_SUPABASE_URL = "https://axednjikcambzbkxyqpp.supabase.co";
-const DEFAULT_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_Vysddy5_b0uZ3iKgnkDTIw_X5O1pBEd";
+const supabaseUrl = "https://axednjikcambzbkxyqpp.supabase.co";
+const supabasePublishedKey = "sb_publishable_Vysddy5_b0uZ3iKgnkDTIw_X5O1pBEd";
 
-const SUPABASE_URL = (
-  (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || DEFAULT_SUPABASE_URL
-).replace(/\/$/, "");
-const SUPABASE_PUBLISHABLE_KEY =
-  (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined)?.trim() ||
-  DEFAULT_SUPABASE_PUBLISHABLE_KEY;
+const SUPABASE_URL = supabaseUrl.replace(/\/$/, "");
+const SUPABASE_PUBLISHABLE_KEY = supabasePublishedKey;
 
 export const isSupabaseConfigured = Boolean(SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY);
 
