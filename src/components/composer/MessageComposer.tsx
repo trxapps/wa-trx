@@ -26,6 +26,7 @@ interface MessageComposerProps {
   token: string;
   initialRecipient?: string;
   initialMode?: ComposerMode;
+  initialFlowId?: string;
   onUnauthorized: () => void;
   onClose?: () => void;
   onSent: (conversationId: string) => void;
@@ -43,6 +44,7 @@ export function MessageComposer({
   token,
   initialRecipient = "",
   initialMode = "text",
+  initialFlowId = "",
   onUnauthorized,
   onClose,
   onSent,
@@ -74,7 +76,7 @@ export function MessageComposer({
   ]);
 
   // WhatsApp Flow state
-  const [flowId, setFlowId] = useState("");
+  const [flowId, setFlowId] = useState(initialFlowId);
   const [flowCta, setFlowCta] = useState("Open form");
   const [flowToken, setFlowToken] = useState("");
   const [flowAction, setFlowAction] = useState<"navigate" | "data_exchange">("navigate");

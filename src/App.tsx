@@ -1,4 +1,4 @@
-import { MessageSquare, Package, PenSquare, Settings as SettingsIcon } from "lucide-react";
+import { MessageSquare, Package, PenSquare, Settings as SettingsIcon, Workflow } from "lucide-react";
 import { useState } from "react";
 import { MessageComposer } from "./components/composer/MessageComposer";
 import { useConversations } from "./hooks/useConversations";
@@ -7,11 +7,13 @@ import { useOrders } from "./hooks/useOrders";
 import { useSession } from "./hooks/useSession";
 import { ChatDetail } from "./pages/ChatDetail";
 import { ChatList } from "./pages/ChatList";
+import { FlowBuilder } from "./pages/FlowBuilder";
 import { Login } from "./pages/Login";
 import { Orders } from "./pages/Orders";
 import { Settings } from "./pages/Settings";
+import type { ComposerMode } from "./types/whatsapp";
 
-type ActiveTab = "chats" | "orders" | "compose" | "settings";
+type ActiveTab = "chats" | "orders" | "flows" | "compose" | "settings";
 
 export default function App() {
   const {
@@ -35,6 +37,8 @@ export default function App() {
   const [orderWaFilter, setOrderWaFilter] = useState("all");
   const [sheetOpen, setSheetOpen] = useState(false);
   const [sheetRecipient, setSheetRecipient] = useState("");
+  const [composerMode, setComposerMode] = useState<ComposerMode>("text");
+  const [composerFlowId, setComposerFlowId] = useState("");
 
   const token = session?.token ?? null;
 
@@ -141,8 +145,23 @@ export default function App() {
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab("flows")}
+            aria-label="Flows"
+            aria-current={activeTab === "flows" ? "page" : undefined}
+            className={`h-11 w-11 rounded-xl flex items-center justify-center transition-colors ${
+              activeTab === "flows"
+                ? "bg-[#e7f6f2] text-[#008069]"
+                : "text-[#54656f] hover:bg-[#edf0ee] hover:text-[#111b21]"
+            }`}
+          >
+            <Workflow className="h-5 w-5" />
+          </button>
+          <button
+            type="button"
             onClick={() => {
               setSheetRecipient(activeConversation?.phone_number ?? "");
+              setComposerMode("text");
+              setComposerFlowId("");
               setActiveTab("compose");
             }}
             aria-label="Compose"
@@ -195,11 +214,12 @@ export default function App() {
           />
         </aside>
 
-        {/* Workspace Column: Chat Detail / Orders / Compose / Settings */}
+        {/* Workspace Column: Chat Detail / Orders / Flows / Compose / Settings */}
         <main
           className={`flex-1 min-w-0 min-h-0 ${
             showingMobileDetail ||
             activeTab === "orders" ||
+            activeTab === "flows" ||
             activeTab === "compose" ||
             activeTab === "settings"
               ? "block"
@@ -212,6 +232,17 @@ export default function App() {
               sessionExpiresAt={session.expiresAt}
               onLogout={logout}
               onUnauthorized={handleUnauthorized}
+            />
+          ) : activeTab === "flows" ? (
+            <FlowBuilder
+              token={session.token}
+              onUnauthorized={handleUnauthorized}
+              onUseFlowInComposer={(flowId) => {
+                setComposerFlowId(flowId);
+                setComposerMode("flow");
+                setSheetRecipient(activeConversation?.phone_number ?? "");
+                setActiveTab("compose");
+              }}
             />
           ) : activeTab === "orders" ? (
             <Orders
@@ -251,8 +282,11 @@ export default function App() {
             <div className="h-full bg-[#f7f8f7] lg:p-6 flex flex-col">
               <div className="flex-1 min-h-0 w-full max-w-2xl mx-auto lg:rounded-2xl lg:border lg:border-[#e1e6e3] overflow-hidden bg-white">
                 <MessageComposer
+                  key={`${composerMode}-${composerFlowId}-${sheetRecipient}`}
                   token={session.token}
                   initialRecipient={sheetRecipient}
+                  initialMode={composerMode}
+                  initialFlowId={composerFlowId}
                   onUnauthorized={handleUnauthorized}
                   onSent={handleSent}
                 />
@@ -282,49 +316,61 @@ export default function App() {
       {!showingMobileDetail && (
         <nav
           aria-label="Mobile navigation"
-          className="lg:hidden shrink-0 h-16 bg-white/95 backdrop-blur-md border-t border-[#e1e6e3] grid grid-cols-4 items-center pb-safe"
+          className="lg:hidden shrink-0 h-16 bg-white/95 backdrop-blur-md border-t border-[#e1e6e3] grid grid-cols-5 items-center pb-safe"
         >
           <button
             type="button"
             onClick={() => setActiveTab("chats")}
-            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
               activeTab === "chats" ? "text-[#008069]" : "text-[#54656f]"
             }`}
           >
-            <MessageSquare className="h-[22px] w-[22px]" />
+            <MessageSquare className="h-5 w-5" />
             <span>Chats</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab("orders")}
-            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
               activeTab === "orders" ? "text-[#008069]" : "text-[#54656f]"
             }`}
           >
-            <Package className="h-[22px] w-[22px]" />
+            <Package className="h-5 w-5" />
             <span>Orders</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("flows")}
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+              activeTab === "flows" ? "text-[#008069]" : "text-[#54656f]"
+            }`}
+          >
+            <Workflow className="h-5 w-5" />
+            <span>Flows</span>
           </button>
           <button
             type="button"
             onClick={() => {
               setSheetRecipient("");
+              setComposerMode("text");
+              setComposerFlowId("");
               setActiveTab("compose");
             }}
-            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
               activeTab === "compose" ? "text-[#008069]" : "text-[#54656f]"
             }`}
           >
-            <PenSquare className="h-[22px] w-[22px]" />
+            <PenSquare className="h-5 w-5" />
             <span>Compose</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab("settings")}
-            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
               activeTab === "settings" ? "text-[#008069]" : "text-[#54656f]"
             }`}
           >
-            <SettingsIcon className="h-[22px] w-[22px]" />
+            <SettingsIcon className="h-5 w-5" />
             <span>Settings</span>
           </button>
         </nav>

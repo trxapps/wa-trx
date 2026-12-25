@@ -186,6 +186,28 @@ function parseMessageContent(msg: Record<string, unknown>): {
     };
   }
 
+  if (msgType === "image" || msgType === "sticker") {
+    const media = (msg[msgType] as Record<string, unknown>) ?? {};
+    const mediaId = typeof media.id === "string" ? media.id : null;
+    const caption = typeof media.caption === "string" ? media.caption : "";
+    const mimeType = typeof media.mime_type === "string" ? media.mime_type : null;
+    const sha256 = typeof media.sha256 === "string" ? media.sha256 : null;
+    return {
+      type: "image",
+      content: {
+        body: caption,
+        caption,
+        media_id: mediaId,
+        mime_type: mimeType,
+        sha256,
+        is_sticker: msgType === "sticker",
+      },
+      preview: caption ? caption.slice(0, 120) : msgType === "sticker" ? "Sticker" : "Photo",
+      interactiveResponse: null,
+      flowResponse: null,
+    };
+  }
+
   if (msgType === "interactive") {
     const interactive = (msg.interactive as Record<string, unknown>) ?? {};
     const subType = typeof interactive.type === "string" ? interactive.type : "interactive";

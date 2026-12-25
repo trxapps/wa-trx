@@ -3,15 +3,41 @@ import { useState } from "react";
 import { formatTimeShort, getStatusLabel } from "../../lib/format";
 import type { MessageItem } from "../../types/whatsapp";
 import { MessageStatusIcon } from "../ui/MessageStatusIcon";
+import { WhatsAppImage } from "./WhatsAppImage";
 
 interface MessageBubbleProps {
   message: MessageItem;
+  token: string;
+  onUnauthorized?: () => void;
 }
 
-export function MessageBubble({ message }: MessageBubbleProps) {
+export function MessageBubble({ message, token, onUnauthorized }: MessageBubbleProps) {
   const [expanded, setExpanded] = useState(false);
   const isOut = message.direction === "outbound";
   const content = message.message_content ?? {};
+
+  const imageMediaId =
+    typeof content.media_id === "string"
+      ? content.media_id
+      : typeof (content.image as Record<string, unknown> | undefined)?.id === "string"
+      ? ((content.image as Record<string, unknown>).id as string)
+      : null;
+
+  const imageDirectUrl =
+    typeof content.image_url === "string"
+      ? content.image_url
+      : typeof (content.image as Record<string, unknown> | undefined)?.link === "string"
+      ? ((content.image as Record<string, unknown>).link as string)
+      : null;
+
+  const imageCaption =
+    typeof content.caption === "string"
+      ? content.caption
+      : typeof (content.image as Record<string, unknown> | undefined)?.caption === "string"
+      ? ((content.image as Record<string, unknown>).caption as string)
+      : "";
+
+  const isSticker = Boolean(content.is_sticker);
 
   const headerText =
     typeof (content.header as Record<string, unknown> | undefined)?.text === "string"
@@ -109,6 +135,22 @@ export function MessageBubble({ message }: MessageBubbleProps) {
               <pre className="text-[11px] font-mono bg-[#f4f6f5] text-[#111b21] rounded-lg p-2.5 overflow-x-auto max-h-48">
                 {JSON.stringify(message.flow_response.response_json, null, 2)}
               </pre>
+            )}
+          </div>
+        ) : message.message_type === "image" && (imageMediaId || imageDirectUrl) ? (
+          <div className="space-y-1.5">
+            <WhatsAppImage
+              token={token}
+              mediaId={imageMediaId}
+              imageUrl={imageDirectUrl}
+              caption={imageCaption || bodyText}
+              isSticker={isSticker}
+              onUnauthorized={onUnauthorized}
+            />
+            {(imageCaption || bodyText) && (
+              <p className="text-[14px] leading-[1.45] whitespace-pre-wrap break-words pt-0.5">
+                {imageCaption || bodyText}
+              </p>
             )}
           </div>
         ) : (

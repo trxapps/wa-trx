@@ -39,3 +39,8 @@ verify_jwt = false
 [functions.wa-send-order-confirmation]
 verify_jwt = false
 
+[functions.wa-media]
+verify_jwt = false
+
+[functions.wa-flows]
+verify_jwt = false

@@ -55,6 +55,8 @@
 | `wa-send-flow` | `POST` | Bearer session | Validate & send published WhatsApp Flow message |
 | `wa-get-orders` | `GET` | Bearer session | List/search `public.trx_orders` with status & WhatsApp confirmation filters |
 | `wa-send-order-confirmation` | `POST` | Bearer session | Send order confirmation via Buttons, Flow, or Text and sync `trx_orders` |
+| `wa-media` | `GET` | Bearer session | Securely proxy WhatsApp Cloud API image bytes (`media_id`) with Meta host allowlist |
+| `wa-flows` | `GET`, `POST` | Bearer session | List, create draft/published Flows, and publish Flows via Meta Graph API |
 
 ## Phase 4 — Verification Checklist (Execute with Meta Test Number)
 

@@ -157,7 +157,11 @@ export function ChatDetail({
                   </span>
                 </div>
               )}
-              <MessageBubble message={msg} />
+              <MessageBubble
+                message={msg}
+                token={token}
+                onUnauthorized={onUnauthorized}
+              />
             </Fragment>
           );
         })}
