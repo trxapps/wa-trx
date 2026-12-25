@@ -84,6 +84,7 @@ export function Orders({
   const [flowScreen, setFlowScreen] = useState("");
   const [customMessage, setCustomMessage] = useState("");
   const [sending, setSending] = useState(false);
+  const [requestId, setRequestId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
@@ -103,13 +104,15 @@ export function Orders({
       return;
     }
 
+    const currentRequestId = requestId ?? crypto.randomUUID();
+    setRequestId(currentRequestId);
     setSending(true);
     try {
       const res = await sendOrderConfirmation(
         token,
         {
           order_id: selectedOrder.id,
-          request_id: crypto.randomUUID(),
+          request_id: currentRequestId,
           mode: confirmMode,
           flow_id: confirmMode === "flow" ? flowId.trim() : undefined,
           flow_cta: confirmMode === "flow" ? flowCta.trim() || "Konfirmasi Order" : undefined,
@@ -118,10 +121,14 @@ export function Orders({
         },
         onUnauthorized
       );
+      setRequestId(null);
       setActionSuccess("Confirmation queued via WhatsApp Cloud API.");
       onConfirmationSent(res.conversation_id);
       onRefresh();
     } catch (err) {
+      if (err instanceof ApiError && ["META_API_ERROR", "REQUEST_ALREADY_FAILED", "VALIDATION_ERROR"].includes(err.code)) {
+        setRequestId(null);
+      }
       setActionError(
         err instanceof ApiError ? err.message : "Could not send order confirmation."
       );
@@ -216,6 +223,7 @@ export function Orders({
                     type="button"
                     onClick={() => {
                       setSelectedOrderId(order.id);
+                      setRequestId(null);
                       setActionError(null);
                       setActionSuccess(null);
                     }}
