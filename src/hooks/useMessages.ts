@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
+import { subscribeToWaRealtime } from "../services/realtime";
 import { fetchMessages } from "../services/whatsapp";
 import type { ConversationDetail, MessageItem } from "../types/whatsapp";
 
-const POLL_INTERVAL_MS = 5000;
+// Fallback sync interval in case a WebSocket reconnects or table migration isn't applied yet.
+const FALLBACK_SYNC_INTERVAL_MS = 20000;
 
 export function useMessages(
   token: string | null,
@@ -39,11 +41,35 @@ export function useMessages(
       setError(null);
       return;
     }
+
     void load(false);
-    const timer = window.setInterval(() => {
-      void load(true);
-    }, POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+
+    const unsubscribe = subscribeToWaRealtime({
+      channelName: `wa-messages-${conversationId}`,
+      conversationId,
+      onEvent: () => {
+        void load(true);
+      },
+    });
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void load(true);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    const fallbackTimer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void load(true);
+      }
+    }, FALLBACK_SYNC_INTERVAL_MS);
+
+    return () => {
+      unsubscribe();
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.clearInterval(fallbackTimer);
+    };
   }, [token, conversationId, load]);
 
   return {

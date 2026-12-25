@@ -27,6 +27,10 @@
   - `wa_conversations` — last message preview/direction/status/timestamp, unread count.
   - `wa_messages` — `wamid` (unique), `client_request_id` (unique idempotency key), direction, message type, JSONB content, status, `interactive_response`, `flow_response`.
   - `wa_webhook_events` — unique `event_key` for idempotent Meta webhook processing.
+- **Realtime Signal Table (`public.wa_realtime_events`)**:
+  - Enabled in `supabase_realtime` publication with read-only `SELECT` policy for `anon`/`authenticated`.
+  - Contains **only** non-PII signals (`event_type`, `conversation_id`, `message_id`, `created_at`) emitted by `SECURITY DEFINER` triggers on `wa_messages` and `wa_conversations`.
+  - Frontend subscribes via `@supabase/supabase-js` (with `persistSession: false`) and immediately refetches private message/conversation payloads through authenticated Edge Functions using the `PIN_LOGIN` bearer token.
 - **Official Meta Graph API**:
   - Endpoint: `POST https://graph.facebook.com/{WHATSAPP_API_VERSION}/{WHATSAPP_PHONE_NUMBER_ID}/messages`
   - Default API version: `v22.0` (configurable via `WHATSAPP_API_VERSION`).
