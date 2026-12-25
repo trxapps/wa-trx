@@ -1,0 +1,6 @@
+{
+  "name": "CloudChat",
+  "description": "Custom WhatsApp Business messaging application built with React, Vite, TypeScript, Supabase Edge Functions, PostgreSQL, and the official Meta WhatsApp Cloud API.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

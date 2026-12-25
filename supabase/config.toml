@@ -1,0 +1,34 @@
+project_id = "axednjikcambzbkxyqpp"
+
+# Custom PIN_LOGIN opaque bearer session auth is enforced inside each protected function.
+# Meta webhook verification & HMAC-SHA256 signature validation are enforced inside wa-webhook.
+
+[functions.wa-login]
+verify_jwt = false
+
+[functions.wa-session]
+verify_jwt = false
+
+[functions.wa-logout]
+verify_jwt = false
+
+[functions.wa-settings]
+verify_jwt = false
+
+[functions.wa-webhook]
+verify_jwt = false
+
+[functions.wa-get-conversations]
+verify_jwt = false
+
+[functions.wa-get-messages]
+verify_jwt = false
+
+[functions.wa-send-message]
+verify_jwt = false
+
+[functions.wa-send-interactive]
+verify_jwt = false
+
+[functions.wa-send-flow]
+verify_jwt = false
