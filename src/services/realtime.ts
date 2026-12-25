@@ -26,18 +26,20 @@ function getRealtimeClient(): SupabaseClient | null {
 export interface WaRealtimeSubscriptionOptions {
   channelName: string;
   conversationId?: string;
+  eventType?: "message_changed" | "conversation_changed" | "order_changed";
   onEvent: () => void;
   debounceMs?: number;
 }
 
 /**
  * Subscribes to non-PII change signals on `public.wa_realtime_events`.
- * Callers must refetch actual conversation/message payloads through
+ * Callers must refetch actual conversation/message/order payloads through
  * authenticated Edge Functions using the custom PIN_LOGIN session token.
  */
 export function subscribeToWaRealtime({
   channelName,
   conversationId,
+  eventType,
   onEvent,
   debounceMs = 150,
 }: WaRealtimeSubscriptionOptions): () => void {
@@ -57,7 +59,11 @@ export function subscribeToWaRealtime({
     }, debounceMs);
   };
 
-  const filter = conversationId ? `conversation_id=eq.${conversationId}` : undefined;
+  const filter = conversationId
+    ? `conversation_id=eq.${conversationId}`
+    : eventType
+    ? `event_type=eq.${eventType}`
+    : undefined;
 
   const channel: RealtimeChannel = client
     .channel(channelName)

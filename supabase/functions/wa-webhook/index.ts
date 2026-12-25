@@ -11,6 +11,159 @@ const STATUS_RANK: Record<string, number> = {
   failed: 5,
 };
 
+const ORDER_CONFIRM_STATUS_RANK: Record<string, number> = {
+  pending: 0,
+  queued: 1,
+  sent: 2,
+  delivered: 3,
+  read: 4,
+  confirmed: 5,
+  rejected: 5,
+  failed: 6,
+};
+
+function classifyOrderDecision(text: string): "confirmed" | "rejected" | null {
+  const value = text.toLowerCase();
+  if (
+    value.startsWith("order_confirm:") ||
+    /\b(confirm|confirmed|konfirmasi|setuju|approve|yes|ya|ok)\b/.test(value)
+  ) {
+    return "confirmed";
+  }
+  if (
+    value.startsWith("order_reject:") ||
+    /\b(reject|rejected|tolak|batal|cancel|cancelled|tidak|no)\b/.test(value)
+  ) {
+    return "rejected";
+  }
+  return null;
+}
+
+async function syncOrderFromInboundReply(
+  supabase: ReturnType<typeof getServiceClient>,
+  msg: Record<string, unknown>,
+  parsed: ReturnType<typeof parseMessageContent>
+) {
+  try {
+    const contextWamid =
+      typeof (msg.context as Record<string, unknown> | undefined)?.id === "string"
+        ? ((msg.context as Record<string, unknown>).id as string)
+        : null;
+
+    let orderId: string | null = null;
+    let decision: "confirmed" | "rejected" | null = null;
+    let isFlow = false;
+
+    if (parsed.type === "button_reply" || parsed.type === "list_reply") {
+      const replyId = typeof parsed.interactiveResponse?.id === "string" ? parsed.interactiveResponse.id : "";
+      const replyTitle = typeof parsed.interactiveResponse?.title === "string" ? parsed.interactiveResponse.title : "";
+
+      if (replyId.startsWith("order_confirm:")) {
+        orderId = replyId.slice("order_confirm:".length).trim();
+        decision = "confirmed";
+      } else if (replyId.startsWith("order_reject:")) {
+        orderId = replyId.slice("order_reject:".length).trim();
+        decision = "rejected";
+      } else {
+        decision = classifyOrderDecision(`${replyId} ${replyTitle}`);
+      }
+    } else if (parsed.type === "flow_response" && parsed.flowResponse) {
+      isFlow = true;
+      const flowToken =
+        typeof parsed.flowResponse.flow_token === "string"
+          ? parsed.flowResponse.flow_token
+          : "";
+      if (flowToken.startsWith("order:")) {
+        const parts = flowToken.split(":");
+        if (parts[1]) orderId = parts[1];
+      }
+      const responseJson = (parsed.flowResponse.response_json as Record<string, unknown>) ?? {};
+      const decisionField = String(
+        responseJson.action ??
+          responseJson.decision ??
+          responseJson.confirmation ??
+          responseJson.status ??
+          ""
+      );
+      decision = classifyOrderDecision(decisionField);
+    } else {
+      return;
+    }
+
+    if (!orderId && !contextWamid) return;
+
+    const query = supabase
+      .from("trx_orders")
+      .select("id, status, whatsapp_confirmation_status, whatsapp_flow_status");
+
+    const { data: order } = orderId
+      ? await query.eq("id", orderId).maybeSingle()
+      : await query.eq("whatsapp_confirmation_wamid", contextWamid!).maybeSingle();
+
+    if (!order) return;
+
+    const updatePatch: Record<string, unknown> = {};
+    if (decision === "confirmed") {
+      updatePatch.whatsapp_confirmation_status = "confirmed";
+      updatePatch.whatsapp_confirmed_at = new Date().toISOString();
+      updatePatch.whatsapp_last_error = null;
+      if (isFlow) updatePatch.whatsapp_flow_status = "confirmed";
+      if (order.status === "pending") updatePatch.status = "confirmed";
+    } else if (decision === "rejected") {
+      updatePatch.whatsapp_confirmation_status = "rejected";
+      if (isFlow) updatePatch.whatsapp_flow_status = "rejected";
+    } else if (isFlow) {
+      updatePatch.whatsapp_flow_status = "submitted";
+    }
+
+    if (Object.keys(updatePatch).length > 0) {
+      await supabase.from("trx_orders").update(updatePatch).eq("id", order.id);
+    }
+  } catch (err) {
+    console.error("trx_orders inbound sync skipped:", err instanceof Error ? err.message : "unknown");
+  }
+}
+
+async function syncOrderFromStatus(
+  supabase: ReturnType<typeof getServiceClient>,
+  wamid: string,
+  statusValue: string,
+  errorMessage: string | null
+) {
+  try {
+    const { data: order } = await supabase
+      .from("trx_orders")
+      .select("id, whatsapp_confirmation_status")
+      .eq("whatsapp_confirmation_wamid", wamid)
+      .maybeSingle();
+
+    if (!order) return;
+
+    const currentRank = ORDER_CONFIRM_STATUS_RANK[order.whatsapp_confirmation_status] ?? 0;
+    const nextRank = ORDER_CONFIRM_STATUS_RANK[statusValue] ?? 0;
+    // Never overwrite confirmed/rejected decisions with late delivery receipts.
+    if (
+      (order.whatsapp_confirmation_status === "confirmed" ||
+        order.whatsapp_confirmation_status === "rejected") &&
+      statusValue !== "failed"
+    ) {
+      return;
+    }
+
+    if (statusValue === "failed" || nextRank >= currentRank) {
+      await supabase
+        .from("trx_orders")
+        .update({
+          whatsapp_confirmation_status: statusValue,
+          ...(errorMessage ? { whatsapp_last_error: errorMessage } : {}),
+        })
+        .eq("id", order.id);
+    }
+  } catch (err) {
+    console.error("trx_orders status sync skipped:", err instanceof Error ? err.message : "unknown");
+  }
+}
+
 function parseMessageContent(msg: Record<string, unknown>): {
   type: string;
   content: Record<string, unknown>;
@@ -288,6 +441,8 @@ Deno.serve(async (req) => {
             })
             .eq("id", conversationId);
 
+          await syncOrderFromInboundReply(supabase, msg, parsed);
+
           await supabase
             .from("wa_webhook_events")
             .update({
@@ -365,6 +520,17 @@ Deno.serve(async (req) => {
                 .eq("last_message_direction", "outbound");
             }
           }
+
+          const stFirstErr = Array.isArray(st.errors)
+            ? (st.errors[0] as Record<string, unknown> | undefined)
+            : undefined;
+          const stErrorMsg =
+            statusValue === "failed" && typeof stFirstErr?.title === "string"
+              ? stFirstErr.title
+              : statusValue === "failed" && typeof stFirstErr?.message === "string"
+              ? stFirstErr.message
+              : null;
+          await syncOrderFromStatus(supabase, wamid, statusValue, stErrorMsg);
 
           await supabase
             .from("wa_webhook_events")

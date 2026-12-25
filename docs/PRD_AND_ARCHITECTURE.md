@@ -53,6 +53,8 @@
 | `wa-send-message` | `POST` | Bearer session | Validate & send official text message |
 | `wa-send-interactive` | `POST` | Bearer session | Validate & send reply button or list message |
 | `wa-send-flow` | `POST` | Bearer session | Validate & send published WhatsApp Flow message |
+| `wa-get-orders` | `GET` | Bearer session | List/search `public.trx_orders` with status & WhatsApp confirmation filters |
+| `wa-send-order-confirmation` | `POST` | Bearer session | Send order confirmation via Buttons, Flow, or Text and sync `trx_orders` |
 
 ## Phase 4 — Verification Checklist (Execute with Meta Test Number)
 

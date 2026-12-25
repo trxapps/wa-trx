@@ -32,3 +32,10 @@ verify_jwt = false
 
 [functions.wa-send-flow]
 verify_jwt = false
+
+[functions.wa-get-orders]
+verify_jwt = false
+
+[functions.wa-send-order-confirmation]
+verify_jwt = false
+

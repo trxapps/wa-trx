@@ -1,15 +1,17 @@
-import { MessageSquare, PenSquare, Settings as SettingsIcon } from "lucide-react";
+import { MessageSquare, Package, PenSquare, Settings as SettingsIcon } from "lucide-react";
 import { useState } from "react";
 import { MessageComposer } from "./components/composer/MessageComposer";
 import { useConversations } from "./hooks/useConversations";
 import { useMessages } from "./hooks/useMessages";
+import { useOrders } from "./hooks/useOrders";
 import { useSession } from "./hooks/useSession";
 import { ChatDetail } from "./pages/ChatDetail";
 import { ChatList } from "./pages/ChatList";
 import { Login } from "./pages/Login";
+import { Orders } from "./pages/Orders";
 import { Settings } from "./pages/Settings";
 
-type ActiveTab = "chats" | "compose" | "settings";
+type ActiveTab = "chats" | "orders" | "compose" | "settings";
 
 export default function App() {
   const {
@@ -29,6 +31,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("chats");
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [orderSearchQuery, setOrderSearchQuery] = useState("");
+  const [orderWaFilter, setOrderWaFilter] = useState("all");
   const [sheetOpen, setSheetOpen] = useState(false);
   const [sheetRecipient, setSheetRecipient] = useState("");
 
@@ -50,6 +54,14 @@ export default function App() {
     refresh: refreshMsgs,
     silentRefresh: silentRefreshMsgs,
   } = useMessages(token, selectedConversationId, handleUnauthorized);
+
+  const {
+    orders,
+    loading: loadingOrders,
+    error: ordersError,
+    refresh: refreshOrders,
+    silentRefresh: silentRefreshOrders,
+  } = useOrders(token, orderSearchQuery, orderWaFilter, handleUnauthorized);
 
   if (bootstrapping) {
     return (
@@ -116,6 +128,19 @@ export default function App() {
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab("orders")}
+            aria-label="Orders"
+            aria-current={activeTab === "orders" ? "page" : undefined}
+            className={`h-11 w-11 rounded-xl flex items-center justify-center transition-colors ${
+              activeTab === "orders"
+                ? "bg-[#e7f6f2] text-[#008069]"
+                : "text-[#54656f] hover:bg-[#edf0ee] hover:text-[#111b21]"
+            }`}
+          >
+            <Package className="h-5 w-5" />
+          </button>
+          <button
+            type="button"
             onClick={() => {
               setSheetRecipient(activeConversation?.phone_number ?? "");
               setActiveTab("compose");
@@ -170,10 +195,13 @@ export default function App() {
           />
         </aside>
 
-        {/* Workspace Column: Chat Detail / Compose / Settings */}
+        {/* Workspace Column: Chat Detail / Orders / Compose / Settings */}
         <main
           className={`flex-1 min-w-0 min-h-0 ${
-            showingMobileDetail || activeTab === "compose" || activeTab === "settings"
+            showingMobileDetail ||
+            activeTab === "orders" ||
+            activeTab === "compose" ||
+            activeTab === "settings"
               ? "block"
               : "hidden lg:block"
           }`}
@@ -183,6 +211,40 @@ export default function App() {
               token={session.token}
               sessionExpiresAt={session.expiresAt}
               onLogout={logout}
+              onUnauthorized={handleUnauthorized}
+            />
+          ) : activeTab === "orders" ? (
+            <Orders
+              token={session.token}
+              orders={orders}
+              searchQuery={orderSearchQuery}
+              waStatusFilter={orderWaFilter}
+              loading={loadingOrders}
+              error={ordersError}
+              onSearchChange={setOrderSearchQuery}
+              onWaStatusFilterChange={setOrderWaFilter}
+              onRefresh={() => void refreshOrders()}
+              onOpenChatWithPhone={(phone) => {
+                let digits = phone.replace(/\D/g, "");
+                if (digits.startsWith("08")) digits = `62${digits.slice(1)}`;
+                const match = conversations.find(
+                  (c) => c.phone_number.replace(/\D/g, "") === digits
+                );
+                if (match) {
+                  setSelectedConversationId(match.id);
+                  setActiveTab("chats");
+                } else {
+                  handleOpenRichComposer(digits || phone);
+                }
+              }}
+              onConfirmationSent={(conversationId) => {
+                void silentRefreshOrders();
+                void silentRefreshConvs();
+                if (conversationId) {
+                  setSelectedConversationId(conversationId);
+                  void silentRefreshMsgs();
+                }
+              }}
               onUnauthorized={handleUnauthorized}
             />
           ) : activeTab === "compose" ? (
@@ -220,7 +282,7 @@ export default function App() {
       {!showingMobileDetail && (
         <nav
           aria-label="Mobile navigation"
-          className="lg:hidden shrink-0 h-16 bg-white/95 backdrop-blur-md border-t border-[#e1e6e3] grid grid-cols-3 items-center pb-safe"
+          className="lg:hidden shrink-0 h-16 bg-white/95 backdrop-blur-md border-t border-[#e1e6e3] grid grid-cols-4 items-center pb-safe"
         >
           <button
             type="button"
@@ -231,6 +293,16 @@ export default function App() {
           >
             <MessageSquare className="h-[22px] w-[22px]" />
             <span>Chats</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("orders")}
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+              activeTab === "orders" ? "text-[#008069]" : "text-[#54656f]"
+            }`}
+          >
+            <Package className="h-[22px] w-[22px]" />
+            <span>Orders</span>
           </button>
           <button
             type="button"
