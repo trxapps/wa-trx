@@ -25,8 +25,9 @@ function buildOrderSummaryText(order: Record<string, unknown>, customMessage?: s
   ].join("\n").slice(0, 1024);
 }
 
-function duplicateRequestResponse(
+async function duplicateRequestResponse(
   req: Request,
+  supabase: ReturnType<typeof getServiceClient>,
   existing: {
     conversation_id: string;
     wamid: string | null;
@@ -35,13 +36,24 @@ function duplicateRequestResponse(
     raw_metadata: unknown;
   },
   orderId: string
-): Response {
+): Promise<Response> {
   const metadata = existing.raw_metadata as Record<string, unknown> | null;
   if (metadata?.order_id !== orderId) {
     return errorResponse(req, "IDEMPOTENCY_KEY_REUSED", "request_id has already been used for another order.", 409);
   }
 
   if (["accepted", "sent", "delivered", "read"].includes(existing.message_status)) {
+    const orderUpdate: Record<string, unknown> = {
+      whatsapp_confirmation_status: "queued",
+      whatsapp_confirmation_wamid: existing.wamid,
+      whatsapp_last_error: null,
+      ...(metadata?.flow_token ? { whatsapp_flow_status: "sent" } : {}),
+    };
+    const { error } = await supabase.from("trx_orders").update(orderUpdate).eq("id", orderId);
+    if (error) {
+      return errorResponse(req, "DB_SYNC_ERROR", "The message was already accepted, but trx_orders could not be synchronized.", 500);
+    }
+
     return jsonResponse(req, {
       ok: true,
       duplicate: true,
@@ -59,6 +71,18 @@ function duplicateRequestResponse(
     );
   }
 
+  if (existing.message_status === "failed") {
+    const orderUpdate: Record<string, unknown> = {
+      whatsapp_confirmation_status: "failed",
+      whatsapp_last_error: existing.error_message ?? "WhatsApp Cloud API rejected request.",
+      ...(metadata?.flow_token ? { whatsapp_flow_status: "failed" } : {}),
+    };
+    const { error } = await supabase.from("trx_orders").update(orderUpdate).eq("id", orderId);
+    if (error) {
+      return errorResponse(req, "DB_SYNC_ERROR", "The message failed, but trx_orders could not be synchronized.", 500);
+    }
+  }
+
   return errorResponse(
     req,
     "REQUEST_ALREADY_FAILED",
@@ -66,7 +90,6 @@ function duplicateRequestResponse(
     409
   );
 }
-
 Deno.serve(async (req) => {
   const preflight = handleCorsPreflight(req);
   if (preflight) return preflight;
@@ -136,7 +159,7 @@ Deno.serve(async (req) => {
     return errorResponse(req, "DB_ERROR", "Could not check request idempotency.", 500);
   }
   if (previousRequest) {
-    return duplicateRequestResponse(req, previousRequest, order.id);
+    return await duplicateRequestResponse(req, supabase, previousRequest, order.id);
   }
 
   const recipient = normalizeWhatsAppPhone(String(order.customer_phone ?? ""));
@@ -284,7 +307,7 @@ Deno.serve(async (req) => {
         .maybeSingle();
 
       if (!duplicateError && duplicate) {
-        return duplicateRequestResponse(req, duplicate, order.id);
+        return await duplicateRequestResponse(req, supabase, duplicate, order.id);
       }
     }
     return errorResponse(req, "DB_ERROR", "Could not reserve this WhatsApp send request.", 500);
