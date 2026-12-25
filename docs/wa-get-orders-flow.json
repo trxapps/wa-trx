@@ -1,0 +1,161 @@
+{
+  "version": "7.0",
+  "screens": [
+    {
+      "id": "ORDER_SUMMARY",
+      "title": "Detail Pesanan",
+      "terminal": false,
+      "data": {
+        "order_id": {
+          "type": "string",
+          "__example__": "00000000-0000-0000-0000-000000000000"
+        },
+        "order_number": {
+          "type": "string",
+          "__example__": "ORD-2026-0001"
+        },
+        "order_heading": {
+          "type": "string",
+          "__example__": "Pesanan #ORD-2026-0001"
+        },
+        "order_subheading": {
+          "type": "string",
+          "__example__": "Budi Santoso • unpaid"
+        },
+        "order_summary_text": {
+          "type": "string",
+          "__example__": "Produk: Produk A x1\nTotal: Rp 250.000\nKurir: JNE REG\nAlamat: Jl. Sudirman No. 10\nCatatan: -"
+        },
+        "order_action_text": {
+          "type": "string",
+          "__example__": "Halo Budi Santoso, total pesanan Anda sebesar Rp 250.000. Pilih tindakan di bawah ini:"
+        },
+        "product_image": {
+          "type": "string",
+          "__example__": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Image",
+            "src": "${data.product_image}",
+            "scale-type": "cover",
+            "aspect-ratio": 1,
+            "alt-text": "Foto produk pesanan"
+          },
+          {
+            "type": "TextHeading",
+            "text": "${data.order_heading}"
+          },
+          {
+            "type": "TextSubheading",
+            "text": "${data.order_subheading}"
+          },
+          {
+            "type": "TextBody",
+            "text": "${data.order_summary_text}"
+          },
+          {
+            "type": "Footer",
+            "label": "Lanjut Konfirmasi",
+            "on-click-action": {
+              "name": "navigate",
+              "next": {
+                "type": "screen",
+                "name": "ORDER_ACTION"
+              },
+              "payload": {
+                "order_id": "${data.order_id}",
+                "order_number": "${data.order_number}",
+                "order_heading": "${data.order_heading}",
+                "order_action_text": "${data.order_action_text}"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "ORDER_ACTION",
+      "title": "Konfirmasi Order",
+      "terminal": true,
+      "success": true,
+      "data": {
+        "order_id": {
+          "type": "string",
+          "__example__": "00000000-0000-0000-0000-000000000000"
+        },
+        "order_number": {
+          "type": "string",
+          "__example__": "ORD-2026-0001"
+        },
+        "order_heading": {
+          "type": "string",
+          "__example__": "Pesanan #ORD-2026-0001"
+        },
+        "order_action_text": {
+          "type": "string",
+          "__example__": "Halo Budi Santoso, total pesanan Anda sebesar Rp 250.000. Pilih tindakan di bawah ini:"
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextHeading",
+            "text": "${data.order_heading}"
+          },
+          {
+            "type": "TextBody",
+            "text": "${data.order_action_text}"
+          },
+          {
+            "type": "RadioButtonsGroup",
+            "name": "decision",
+            "label": "Tindakan",
+            "required": true,
+            "data-source": [
+              {
+                "id": "confirm",
+                "title": "Ya, konfirmasi pesanan"
+              },
+              {
+                "id": "reject",
+                "title": "Batalkan pesanan"
+              }
+            ]
+          },
+          {
+            "type": "TextArea",
+            "name": "delivery_note",
+            "label": "Catatan pengiriman (opsional)",
+            "required": false,
+            "helper-text": "Contoh: titip di satpam atau patokan rumah"
+          },
+          {
+            "type": "OptIn",
+            "name": "data_verified",
+            "label": "Alamat dan pesanan sudah sesuai",
+            "required": true
+          },
+          {
+            "type": "Footer",
+            "label": "Kirim Konfirmasi",
+            "on-click-action": {
+              "name": "complete",
+              "payload": {
+                "order_id": "${data.order_id}",
+                "order_number": "${data.order_number}",
+                "decision": "${form.decision}",
+                "delivery_note": "${form.delivery_note}",
+                "data_verified": "${form.data_verified}"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

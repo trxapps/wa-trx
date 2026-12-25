@@ -39,6 +39,7 @@ export default function App() {
   const [sheetRecipient, setSheetRecipient] = useState("");
   const [composerMode, setComposerMode] = useState<ComposerMode>("text");
   const [composerFlowId, setComposerFlowId] = useState("");
+  const [flowBuilderOrderId, setFlowBuilderOrderId] = useState("");
 
   const token = session?.token ?? null;
 
@@ -236,6 +237,18 @@ export default function App() {
           ) : activeTab === "flows" ? (
             <FlowBuilder
               token={session.token}
+              orders={orders}
+              ordersLoading={loadingOrders}
+              initialOrderId={flowBuilderOrderId}
+              onRefreshOrders={() => void refreshOrders()}
+              onOrderFlowSent={(conversationId) => {
+                void silentRefreshOrders();
+                void silentRefreshConvs();
+                if (conversationId) {
+                  setSelectedConversationId(conversationId);
+                  void silentRefreshMsgs();
+                }
+              }}
               onUnauthorized={handleUnauthorized}
               onUseFlowInComposer={(flowId) => {
                 setComposerFlowId(flowId);
@@ -267,6 +280,10 @@ export default function App() {
                 } else {
                   handleOpenRichComposer(digits || phone);
                 }
+              }}
+              onOpenInFlowBuilder={(orderId) => {
+                setFlowBuilderOrderId(orderId);
+                setActiveTab("flows");
               }}
               onConfirmationSent={(conversationId) => {
                 void silentRefreshOrders();

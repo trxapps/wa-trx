@@ -22,6 +22,198 @@ function formatIdrAmount(value: number | string): string {
   }).format(num);
 }
 
+function formatOrderItemsSummary(order: Record<string, unknown>): string {
+  const items = Array.isArray(order.items) ? order.items : [];
+  if (items.length === 0) return "-";
+  const summary = items
+    .map((raw) => {
+      const item = (raw ?? {}) as Record<string, unknown>;
+      const label = String(item.product_name ?? item.name ?? item.title ?? item.sku ?? "Item");
+      const qty = Number(item.quantity ?? item.qty ?? 1);
+      return `${label} x${Number.isFinite(qty) && qty > 0 ? qty : 1}`;
+    })
+    .join(", ");
+  return summary.length > 180 ? `${summary.slice(0, 177)}...` : summary;
+}
+
+const TRANSPARENT_1PX_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+const MAX_FLOW_IMAGE_BYTES = 500 * 1024;
+const ALLOWED_IMAGE_MIME = new Set(["image/jpeg", "image/jpg", "image/png", "image/webp"]);
+const IMAGE_FIELD_INDEX: Record<string, number> = {
+  product_image: 0,
+  product_image_2: 1,
+  product_image_3: 2,
+};
+
+function isBlockedPrivateHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host === "0.0.0.0" ||
+    host === "::1"
+  ) {
+    return true;
+  }
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a >= 224) return true;
+  }
+  if (host.includes(":")) {
+    // Block link-local/unique-local IPv6 addresses
+    if (host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80")) return true;
+  }
+  return false;
+}
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function fetchProductImageAsBase64(
+  rawUrl: unknown,
+  format: "raw_base64" | "data_uri"
+): Promise<{ value: string; warning?: string }> {
+  const fallback =
+    format === "data_uri"
+      ? `data:image/png;base64,${TRANSPARENT_1PX_PNG_BASE64}`
+      : TRANSPARENT_1PX_PNG_BASE64;
+
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+    return { value: fallback, warning: "Missing product_image URL." };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return { value: fallback, warning: "Invalid product_image URL." };
+  }
+
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return { value: fallback, warning: "Only http/https product_image URLs are supported." };
+  }
+  if (isBlockedPrivateHost(parsed.hostname)) {
+    return { value: fallback, warning: "Blocked private product_image host." };
+  }
+
+  try {
+    const resp = await fetch(parsed.href, {
+      method: "GET",
+      redirect: "follow",
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!resp.ok) {
+      return { value: fallback, warning: `Image fetch returned HTTP ${resp.status}.` };
+    }
+
+    const contentType = (resp.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+    if (!ALLOWED_IMAGE_MIME.has(contentType)) {
+      return { value: fallback, warning: `Unsupported image type (${contentType || "unknown"}).` };
+    }
+
+    const contentLength = Number(resp.headers.get("content-length") ?? "0");
+    if (contentLength > MAX_FLOW_IMAGE_BYTES) {
+      return { value: fallback, warning: "product_image exceeds 500 KB Flow limit." };
+    }
+
+    const buf = new Uint8Array(await resp.arrayBuffer());
+    if (buf.byteLength === 0 || buf.byteLength > MAX_FLOW_IMAGE_BYTES) {
+      return { value: fallback, warning: "product_image is empty or exceeds 500 KB Flow limit." };
+    }
+
+    const base64 = uint8ArrayToBase64(buf);
+    const normalizedMime = contentType === "image/jpg" ? "image/jpeg" : contentType;
+    return {
+      value: format === "data_uri" ? `data:${normalizedMime};base64,${base64}` : base64,
+    };
+  } catch {
+    return { value: fallback, warning: "Could not download product_image within timeout." };
+  }
+}
+
+const DEFAULT_FLOW_DATA_FIELDS = ["order_id", "order_number", "customer_name", "total_amount"];
+
+async function buildOrderFlowPayloadData(
+  order: Record<string, unknown>,
+  requestedFields: string[] | null,
+  imageFormat: "raw_base64" | "data_uri"
+): Promise<{ data: Record<string, string>; imageWarnings: string[] }> {
+  const extractors: Record<string, () => string> = {
+    order_id: () => String(order.id ?? ""),
+    order_number: () => String(order.order_number ?? ""),
+    customer_name: () => String(order.customer_name ?? ""),
+    customer_phone: () => String(order.customer_phone ?? ""),
+    total_amount: () => `Rp ${formatIdrAmount(order.total_amount as number | string)}`,
+    payment_status: () => String(order.payment_status ?? "").replace(/_/g, " "),
+    shipping_method: () => String(order.shipping_method ?? "-"),
+    shipping_address: () => String(order.shipping_address ?? "-"),
+    items_summary: () => formatOrderItemsSummary(order),
+    notes: () => {
+      const raw = typeof order.notes === "string" ? order.notes.trim() : "";
+      return raw || "-";
+    },
+    order_heading: () => `Pesanan #${String(order.order_number ?? "")}`,
+    order_subheading: () =>
+      `${String(order.customer_name ?? "")} • ${String(order.payment_status ?? "").replace(/_/g, " ")}`,
+    order_summary_text: () => {
+      const note = typeof order.notes === "string" && order.notes.trim() ? order.notes.trim() : "-";
+      return [
+        `Produk: ${formatOrderItemsSummary(order)}`,
+        `Total: Rp ${formatIdrAmount(order.total_amount as number | string)}`,
+        `Kurir: ${String(order.shipping_method ?? "-")}`,
+        `Alamat: ${String(order.shipping_address ?? "-")}`,
+        `Catatan: ${note}`,
+      ].join("\n");
+    },
+    order_action_text: () =>
+      `Halo ${String(order.customer_name ?? "")}, total pesanan Anda sebesar Rp ${formatIdrAmount(
+        order.total_amount as number | string
+      )}. Pilih tindakan di bawah ini:`,
+  };
+
+  const keys =
+    requestedFields && requestedFields.length > 0
+      ? requestedFields.filter(
+          (k) =>
+            Object.prototype.hasOwnProperty.call(extractors, k) ||
+            Object.prototype.hasOwnProperty.call(IMAGE_FIELD_INDEX, k)
+        )
+      : DEFAULT_FLOW_DATA_FIELDS;
+
+  const items = Array.isArray(order.items) ? order.items : [];
+  const data: Record<string, string> = {};
+  const imageWarnings: string[] = [];
+
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(IMAGE_FIELD_INDEX, key)) {
+      const idx = IMAGE_FIELD_INDEX[key];
+      const item = (items[idx] ?? null) as Record<string, unknown> | null;
+      const converted = await fetchProductImageAsBase64(item?.product_image, imageFormat);
+      data[key] = converted.value;
+      if (converted.warning) {
+        imageWarnings.push(`${key}: ${converted.warning}`);
+      }
+    } else {
+      data[key] = extractors[key]();
+    }
+  }
+  return { data, imageWarnings };
+}
+
 function buildOrderSummaryText(order: Record<string, unknown>, customMessage?: string): string {
   if (customMessage?.trim()) return customMessage.trim().slice(0, 1024);
 
@@ -57,6 +249,8 @@ Deno.serve(async (req) => {
     flow_id?: unknown;
     flow_cta?: unknown;
     flow_screen?: unknown;
+    flow_data_fields?: unknown;
+    flow_image_format?: unknown;
     custom_message?: unknown;
   }>(req, 32 * 1024);
 
@@ -77,6 +271,13 @@ Deno.serve(async (req) => {
       ? parsed.data.flow_cta.trim().slice(0, 20)
       : "Konfirmasi Order";
   const flowScreen = typeof parsed.data.flow_screen === "string" ? parsed.data.flow_screen.trim() : "";
+  const flowDataFields = Array.isArray(parsed.data.flow_data_fields)
+    ? parsed.data.flow_data_fields
+        .filter((f): f is string => typeof f === "string" && f.trim().length > 0)
+        .map((f) => f.trim())
+    : null;
+  const flowImageFormat: "raw_base64" | "data_uri" =
+    parsed.data.flow_image_format === "data_uri" ? "data_uri" : "raw_base64";
   const customMessage = typeof parsed.data.custom_message === "string" ? parsed.data.custom_message : undefined;
 
   if (!orderId) {
@@ -126,6 +327,7 @@ Deno.serve(async (req) => {
   let messageType: "text" | "interactive_buttons" | "flow" = "interactive_buttons";
   let storedContent: Record<string, unknown>;
   let flowToken: string | null = null;
+  let imageWarnings: string[] = [];
 
   if (mode === "text") {
     messageType = "text";
@@ -149,14 +351,15 @@ Deno.serve(async (req) => {
       mode: "published",
     };
     if (flowScreen) {
+      const built = await buildOrderFlowPayloadData(
+        order as Record<string, unknown>,
+        flowDataFields,
+        flowImageFormat
+      );
+      imageWarnings = built.imageWarnings;
       parameters.flow_action_payload = {
         screen: flowScreen,
-        data: {
-          order_id: order.id,
-          order_number: order.order_number,
-          customer_name: order.customer_name,
-          total_amount: String(order.total_amount),
-        },
+        data: built.data,
       };
     }
 
@@ -272,5 +475,6 @@ Deno.serve(async (req) => {
     wamid: result.wamid ?? null,
     conversation_id: conversationId,
     order: updatedOrder,
+    ...(imageWarnings.length > 0 ? { image_warnings: imageWarnings } : {}),
   });
 });

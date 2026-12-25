@@ -27,6 +27,8 @@ export async function sendOrderConfirmation(
     flow_id?: string;
     flow_cta?: string;
     flow_screen?: string;
+    flow_data_fields?: string[];
+    flow_image_format?: "raw_base64" | "data_uri";
     custom_message?: string;
   },
   onUnauthorized?: () => void
@@ -35,6 +37,7 @@ export async function sendOrderConfirmation(
   wamid?: string | null;
   conversation_id?: string;
   order?: TrxOrder;
+  image_warnings?: string[];
 }> {
   return callApi("wa-send-order-confirmation", {
     method: "POST",

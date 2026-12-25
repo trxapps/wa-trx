@@ -13,8 +13,14 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  FlowPreviewImage,
+  ImageComponentInspector,
+} from "../components/flows/ImageComponentInspector";
+import { OrderBindingCard } from "../components/flows/OrderBindingCard";
+import {
+  collectFlowDataKeys,
   compileMetaFlowJson,
   createDefaultComponent,
   FLOW_PRESETS,
@@ -22,24 +28,39 @@ import {
   sanitizeScreenId,
   uid,
 } from "../lib/flowTemplates";
+import {
+  buildOrderFlowDataMap,
+  interpolateOrderFlowText,
+  isImageFlowFieldKey,
+  ORDER_FLOW_FIELDS,
+} from "../lib/orderFlowBindings";
 import { ApiError } from "../services/api";
 import { createMetaFlow, listMetaFlows, publishMetaFlow } from "../services/flows";
+import { sendOrderConfirmation } from "../services/orders";
 import type {
   FlowCategory,
   FlowComponentDraft,
   FlowComponentType,
+  FlowImageFormat,
   FlowJsonVersion,
   FlowScreenDraft,
   MetaFlowSummary,
 } from "../types/flows";
+import type { TrxOrder } from "../types/orders";
 
 interface FlowBuilderProps {
   token: string;
+  orders: TrxOrder[];
+  ordersLoading: boolean;
+  initialOrderId?: string;
+  onRefreshOrders: () => void;
+  onOrderFlowSent: (conversationId?: string) => void;
   onUnauthorized: () => void;
   onUseFlowInComposer: (flowId: string) => void;
 }
 
 const PALETTE: Array<{ type: FlowComponentType; label: string }> = [
+  { type: "Image", label: "Image" },
   { type: "TextHeading", label: "Heading" },
   { type: "TextSubheading", label: "Subheading" },
   { type: "TextBody", label: "Body text" },
@@ -64,7 +85,23 @@ const CATEGORIES: FlowCategory[] = [
   "CONTACT_US",
 ];
 
-export function FlowBuilder({ token, onUnauthorized, onUseFlowInComposer }: FlowBuilderProps) {
+const TEXT_COMPONENT_TYPES = new Set<FlowComponentType>([
+  "TextHeading",
+  "TextSubheading",
+  "TextBody",
+  "TextCaption",
+]);
+
+export function FlowBuilder({
+  token,
+  orders,
+  ordersLoading,
+  initialOrderId,
+  onRefreshOrders,
+  onOrderFlowSent,
+  onUnauthorized,
+  onUseFlowInComposer,
+}: FlowBuilderProps) {
   const initialPreset = FLOW_PRESETS[0];
   const [flowName, setFlowName] = useState(initialPreset.name);
   const [category, setCategory] = useState<FlowCategory>(initialPreset.category);
@@ -74,6 +111,27 @@ export function FlowBuilder({ token, onUnauthorized, onUseFlowInComposer }: Flow
   const [selectedComponentId, setSelectedComponentId] = useState<string | null>(
     initialPreset.screens[0]?.components[0]?.id ?? null
   );
+
+  // Supabase trx_orders binding state
+  const [selectedOrderId, setSelectedOrderId] = useState<string>(initialOrderId ?? "");
+  const [sendFlowId, setSendFlowId] = useState("");
+  const [sendFlowCta, setSendFlowCta] = useState("Konfirmasi Order");
+  const [sendImageFormat, setSendImageFormat] = useState<FlowImageFormat>("raw_base64");
+  const [sendingToOrder, setSendingToOrder] = useState(false);
+
+  useEffect(() => {
+    if (initialOrderId) {
+      setSelectedOrderId(initialOrderId);
+    }
+  }, [initialOrderId]);
+
+  const effectiveOrder = useMemo(() => {
+    if (selectedOrderId === "__sample__") return null;
+    if (selectedOrderId) {
+      return orders.find((o) => o.id === selectedOrderId) ?? null;
+    }
+    return orders[0] ?? null;
+  }, [orders, selectedOrderId]);
 
   // Mobile pane toggle & right-side pane tab
   const [mobileView, setMobileView] = useState<"builder" | "preview" | "meta">("builder");
@@ -98,9 +156,19 @@ export function FlowBuilder({ token, onUnauthorized, onUseFlowInComposer }: Flow
   const previewScreen =
     screens.find((s) => s.id === previewScreenId) ?? activeScreen ?? screens[0];
 
+  const referencedDataKeys = useMemo(
+    () => collectFlowDataKeys(screens, Boolean(effectiveOrder)),
+    [screens, effectiveOrder]
+  );
+
+  const orderDataMap = useMemo(
+    () => buildOrderFlowDataMap(effectiveOrder),
+    [effectiveOrder]
+  );
+
   const compiledJson = useMemo(
-    () => compileMetaFlowJson(jsonVersion, screens),
-    [jsonVersion, screens]
+    () => compileMetaFlowJson(jsonVersion, screens, { includeOrderId: Boolean(effectiveOrder) }),
+    [jsonVersion, screens, effectiveOrder]
   );
   const compiledJsonString = useMemo(
     () => JSON.stringify(compiledJson, null, 2),
@@ -110,6 +178,10 @@ export function FlowBuilder({ token, onUnauthorized, onUseFlowInComposer }: Flow
   const selectedComponent = useMemo(
     () => activeScreen?.components.find((c) => c.id === selectedComponentId) ?? null,
     [activeScreen, selectedComponentId]
+  );
+
+  const hasSelectedTextComponent = Boolean(
+    selectedComponent && TEXT_COMPONENT_TYPES.has(selectedComponent.type)
   );
 
   function loadPreset(presetId: string) {
@@ -158,7 +230,15 @@ export function FlowBuilder({ token, onUnauthorized, onUseFlowInComposer }: Flow
     setPreviewScreenId(null);
   }
 
+  const activeScreenImageCount = activeScreen
+    ? activeScreen.components.filter((c) => c.type === "Image").length
+    : 0;
+  const hasBoundImageKeys = referencedDataKeys.some((k) => isImageFlowFieldKey(k));
+
   function addComponent(type: FlowComponentType) {
+    if (type === "Image" && activeScreenImageCount >= 3) {
+      return;
+    }
     const cmp = createDefaultComponent(type);
     updateActiveScreen((s) => ({ ...s, components: [...s.components, cmp] }));
     setSelectedComponentId(cmp.id);
@@ -189,6 +269,12 @@ export function FlowBuilder({ token, onUnauthorized, onUseFlowInComposer }: Flow
       ...s,
       components: s.components.map((c) => (c.id === id ? { ...c, ...patch } : c)),
     }));
+  }
+
+  function insertOrderToken(fieldToken: string) {
+    if (!selectedComponent || !TEXT_COMPONENT_TYPES.has(selectedComponent.type)) return;
+    // Meta Flow JSON validator treats each dynamic text field as a single ${data.key} lookup.
+    updateComponent(selectedComponent.id, { text: fieldToken });
   }
 
   async function handleCopyJson() {
@@ -239,6 +325,9 @@ export function FlowBuilder({ token, onUnauthorized, onUseFlowInComposer }: Flow
         },
         onUnauthorized
       );
+      if (res.flow_id) {
+        setSendFlowId(res.flow_id);
+      }
       if (res.validation_errors && res.validation_errors.length > 0) {
         const msg = res.validation_errors
           .map((e) => e.message || e.error || JSON.stringify(e))
@@ -265,12 +354,59 @@ export function FlowBuilder({ token, onUnauthorized, onUseFlowInComposer }: Flow
     setMetaNotice(null);
     try {
       await publishMetaFlow(token, flowId, onUnauthorized);
+      setSendFlowId(flowId);
       setMetaNotice(`Flow ${flowId} published.`);
       await refreshMetaFlows();
     } catch (err) {
       setMetaError(err instanceof ApiError ? err.message : "Failed to publish Flow.");
     } finally {
       setPublishingId(null);
+    }
+  }
+
+  async function handleSendFlowToOrder() {
+    if (!effectiveOrder) {
+      setMetaError("Select an order from Supabase trx_orders first.");
+      return;
+    }
+    const targetFlowId = sendFlowId.trim();
+    if (!targetFlowId) {
+      setMetaError("Enter or select a published Meta Flow ID.");
+      return;
+    }
+    setSendingToOrder(true);
+    setMetaError(null);
+    setMetaNotice(null);
+    try {
+      const entryScreenId = screens[0]?.id ? sanitizeScreenId(screens[0].id) : undefined;
+      const res = await sendOrderConfirmation(
+        token,
+        {
+          order_id: effectiveOrder.id,
+          mode: "flow",
+          flow_id: targetFlowId,
+          flow_cta: sendFlowCta.trim() || "Konfirmasi Order",
+          flow_screen: entryScreenId,
+          flow_data_fields: referencedDataKeys,
+          flow_image_format: sendImageFormat,
+        },
+        onUnauthorized
+      );
+      const warningSuffix =
+        res.image_warnings && res.image_warnings.length > 0
+          ? ` (Image notice: ${res.image_warnings.join(" · ")})`
+          : "";
+      setMetaNotice(
+        `Flow ${targetFlowId} queued for Order #${effectiveOrder.order_number} via WhatsApp Cloud API.${warningSuffix}`
+      );
+      onOrderFlowSent(res.conversation_id);
+      onRefreshOrders();
+    } catch (err) {
+      setMetaError(
+        err instanceof ApiError ? err.message : "Could not send Flow to selected order."
+      );
+    } finally {
+      setSendingToOrder(false);
     }
   }
 
@@ -283,7 +419,16 @@ export function FlowBuilder({ token, onUnauthorized, onUseFlowInComposer }: Flow
         return;
       }
     }
-    setSimulatedReply({ ...previewValues, flow_token: "<FLOW_TOKEN>" });
+    setSimulatedReply({
+      ...(effectiveOrder
+        ? {
+            order_id: effectiveOrder.id,
+            order_number: effectiveOrder.order_number,
+          }
+        : {}),
+      ...previewValues,
+      flow_token: effectiveOrder ? `order:${effectiveOrder.id}:<UUID>` : "<FLOW_TOKEN>",
+    });
   }
 
   return (
@@ -429,6 +574,18 @@ export function FlowBuilder({ token, onUnauthorized, onUseFlowInComposer }: Flow
             </div>
           </div>
 
+          {/* Supabase trx_orders Live Connector */}
+          <OrderBindingCard
+            orders={orders}
+            loading={ordersLoading}
+            selectedOrder={effectiveOrder}
+            onSelectOrderId={(id) => setSelectedOrderId(id || "__sample__")}
+            onRefreshOrders={onRefreshOrders}
+            referencedKeys={referencedDataKeys}
+            hasSelectedTextComponent={hasSelectedTextComponent}
+            onInsertToken={insertOrderToken}
+          />
+
           {/* Screens switcher */}
           <div className="bg-white rounded-2xl border border-[#e1e6e3] p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -523,19 +680,31 @@ export function FlowBuilder({ token, onUnauthorized, onUseFlowInComposer }: Flow
 
           {/* Component Palette */}
           <div className="bg-white rounded-2xl border border-[#e1e6e3] p-4 sm:p-5 space-y-2.5">
-            <h2 className="text-xs font-semibold text-[#54656f]">Add component</h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-semibold text-[#54656f]">Add component</h2>
+              {activeScreenImageCount > 0 && (
+                <span className="text-[11px] font-mono text-[#667781] tabular-nums">
+                  Images: {activeScreenImageCount}/3
+                </span>
+              )}
+            </div>
             <div className="flex flex-wrap gap-1.5">
-              {PALETTE.map((item) => (
-                <button
-                  key={item.type}
-                  type="button"
-                  onClick={() => addComponent(item.type)}
-                  className="min-h-[34px] px-3 rounded-lg border border-[#dce2df] bg-white hover:border-[#008069] hover:text-[#006b57] text-xs font-medium text-[#111b21] inline-flex items-center gap-1 transition-colors whitespace-nowrap"
-                >
-                  <Plus className="h-3 w-3" />
-                  {item.label}
-                </button>
-              ))}
+              {PALETTE.map((item) => {
+                const disabled = item.type === "Image" && activeScreenImageCount >= 3;
+                return (
+                  <button
+                    key={item.type}
+                    type="button"
+                    disabled={disabled}
+                    title={disabled ? "WhatsApp Flows supports up to 3 Image components per screen." : undefined}
+                    onClick={() => addComponent(item.type)}
+                    className="min-h-[34px] px-3 rounded-lg border border-[#dce2df] bg-white hover:border-[#008069] hover:text-[#006b57] text-xs font-medium text-[#111b21] inline-flex items-center gap-1 transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <Plus className="h-3 w-3" />
+                    {item.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -565,10 +734,15 @@ export function FlowBuilder({ token, onUnauthorized, onUseFlowInComposer }: Flow
                         className="flex-1 min-w-0 text-left"
                       >
                         <p className="text-sm font-medium text-[#111b21] truncate">
-                          {cmp.label || cmp.text || cmp.type}
+                          {cmp.type === "Image"
+                            ? cmp.altText || "Product image"
+                            : cmp.label || cmp.text || cmp.type}
                         </p>
-                        <p className="text-xs text-[#667781] font-mono">
+                        <p className="text-xs text-[#667781] font-mono truncate">
                           {cmp.type}
+                          {cmp.type === "Image" && cmp.src?.includes("${data.")
+                            ? ` · ${cmp.src}`
+                            : ""}
                           {cmp.name ? ` · ${cmp.name}` : ""}
                           {cmp.required ? " · required" : ""}
                         </p>
@@ -607,21 +781,68 @@ export function FlowBuilder({ token, onUnauthorized, onUseFlowInComposer }: Flow
                     {/* Inline inspector */}
                     {isSelected && selectedComponent && (
                       <div className="mt-3 pt-3 border-t border-[#dce6e1] space-y-3">
+                        {selectedComponent.type === "Image" && (
+                          <ImageComponentInspector
+                            component={selectedComponent}
+                            orderDataMap={orderDataMap}
+                            onChange={(patch) => updateComponent(cmp.id, patch)}
+                          />
+                        )}
+
                         {"text" in selectedComponent &&
                           (selectedComponent.type === "TextHeading" ||
                             selectedComponent.type === "TextSubheading" ||
                             selectedComponent.type === "TextBody" ||
                             selectedComponent.type === "TextCaption") && (
-                            <textarea
-                              rows={selectedComponent.type === "TextBody" ? 3 : 1}
-                              value={selectedComponent.text ?? ""}
-                              onChange={(e) => updateComponent(cmp.id, { text: e.target.value })}
-                              aria-label="Component text"
-                              className="w-full px-3 py-2 rounded-lg border border-[#d5ddd9] bg-white text-sm text-[#111b21]"
-                            />
+                            <div className="space-y-2">
+                              <textarea
+                                rows={selectedComponent.type === "TextBody" ? 3 : 1}
+                                value={selectedComponent.text ?? ""}
+                                onChange={(e) => updateComponent(cmp.id, { text: e.target.value })}
+                                aria-label="Component text"
+                                className="w-full px-3 py-2 rounded-lg border border-[#d5ddd9] bg-white text-sm text-[#111b21]"
+                              />
+                              <div className="flex flex-wrap gap-1">
+                                {ORDER_FLOW_FIELDS.filter((f) => !isImageFlowFieldKey(f.key))
+                                  .slice(0, 6)
+                                  .map((field) => (
+                                    <button
+                                      key={field.key}
+                                      type="button"
+                                      onClick={() => insertOrderToken(field.token)}
+                                      className="px-2 py-0.5 rounded bg-[#f0f2f1] hover:bg-[#e7f6f2] hover:text-[#006b57] text-[10px] font-mono text-[#54656f] transition-colors"
+                                    >
+                                      +{field.key}
+                                    </button>
+                                  ))}
+                              </div>
+                              {selectedComponent.text?.includes("${data.") && (
+                                <p className="text-[11px] text-[#006b57] whitespace-pre-line bg-[#f4fbf8] border border-[#dcebe5] rounded-lg px-2.5 py-1.5">
+                                  {interpolateOrderFlowText(selectedComponent.text, orderDataMap)}
+                                </p>
+                              )}
+                              {selectedComponent.text?.includes("${data.") &&
+                                !/^\$\{data\.[a-zA-Z0-9_]+\}$/.test(
+                                  selectedComponent.text.trim()
+                                ) && (
+                                  <p
+                                    role="alert"
+                                    className="text-[11px] text-[#b42318] bg-[#fef3f2] border border-[#fecdca] rounded-lg px-2.5 py-1.5 leading-snug"
+                                  >
+                                    Meta Flow JSON only allows one pure{" "}
+                                    <code className="font-mono">{`\${data.key}`}</code> per text
+                                    field. Use{" "}
+                                    <code className="font-mono">order_heading</code>,{" "}
+                                    <code className="font-mono">order_subheading</code>,{" "}
+                                    <code className="font-mono">order_summary_text</code>, or{" "}
+                                    <code className="font-mono">order_action_text</code> instead.
+                                  </p>
+                                )}
+                            </div>
                           )}
 
-                        {selectedComponent.type !== "TextHeading" &&
+                        {selectedComponent.type !== "Image" &&
+                          selectedComponent.type !== "TextHeading" &&
                           selectedComponent.type !== "TextSubheading" &&
                           selectedComponent.type !== "TextBody" &&
                           selectedComponent.type !== "TextCaption" && (
@@ -869,42 +1090,60 @@ export function FlowBuilder({ token, onUnauthorized, onUseFlowInComposer }: Flow
               <div className="flex flex-col items-center">
                 {/* Interactive WhatsApp Mobile Flow Sheet Preview */}
                 <div className="w-full max-w-[330px] rounded-[28px] border-[6px] border-[#1f2c34] bg-[#f7f8f7] overflow-hidden shadow-[0_8px_24px_rgba(17,27,33,0.12)]">
-                  <div className="h-12 px-4 bg-white border-b border-[#e1e6e3] flex items-center justify-between">
+                  <div className="h-12 px-4 bg-white border-b border-[#e1e6e3] flex items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-[#111b21] truncate">
-                      {previewScreen?.title || "Flow preview"}
+                      {interpolateOrderFlowText(previewScreen?.title, orderDataMap) || "Flow preview"}
                     </span>
-                    <span className="text-[11px] font-mono text-[#667781]">
+                    <span className="text-[11px] font-mono text-[#667781] shrink-0">
                       {previewScreen?.id}
                     </span>
                   </div>
 
+                  {effectiveOrder && (
+                    <div className="px-4 py-1.5 bg-[#e7f6f2] border-b border-[#cfe8e0] flex items-center justify-between gap-2 text-[10px] text-[#006b57]">
+                      <span className="font-mono font-medium truncate">
+                        trx_orders: #{effectiveOrder.order_number}
+                      </span>
+                      <span className="truncate">{effectiveOrder.customer_name}</span>
+                    </div>
+                  )}
+
                   <div className="p-4 space-y-3.5 min-h-[380px] max-h-[520px] overflow-y-auto bg-white">
                     {previewScreen?.components.map((cmp) => {
+                      if (cmp.type === "Image") {
+                        return (
+                          <FlowPreviewImage
+                            key={cmp.id}
+                            component={cmp}
+                            orderDataMap={orderDataMap}
+                          />
+                        );
+                      }
                       if (cmp.type === "TextHeading") {
                         return (
                           <h3 key={cmp.id} className="text-lg font-bold text-[#111b21] leading-snug">
-                            {cmp.text}
+                            {interpolateOrderFlowText(cmp.text, orderDataMap)}
                           </h3>
                         );
                       }
                       if (cmp.type === "TextSubheading") {
                         return (
                           <h4 key={cmp.id} className="text-sm font-semibold text-[#111b21]">
-                            {cmp.text}
+                            {interpolateOrderFlowText(cmp.text, orderDataMap)}
                           </h4>
                         );
                       }
                       if (cmp.type === "TextBody") {
                         return (
-                          <p key={cmp.id} className="text-sm text-[#3b4a54] leading-relaxed">
-                            {cmp.text}
+                          <p key={cmp.id} className="text-sm text-[#3b4a54] leading-relaxed whitespace-pre-line">
+                            {interpolateOrderFlowText(cmp.text, orderDataMap)}
                           </p>
                         );
                       }
                       if (cmp.type === "TextCaption") {
                         return (
-                          <p key={cmp.id} className="text-xs text-[#667781]">
-                            {cmp.text}
+                          <p key={cmp.id} className="text-xs text-[#667781] whitespace-pre-line">
+                            {interpolateOrderFlowText(cmp.text, orderDataMap)}
                           </p>
                         );
                       }
@@ -1141,6 +1380,84 @@ export function FlowBuilder({ token, onUnauthorized, onUseFlowInComposer }: Flow
                   </p>
                 )}
 
+                {/* Direct send to selected trx_orders record */}
+                <div className="pt-3 border-t border-[#e1e6e3] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-[#111b21]">
+                      Send Flow to <code className="font-mono">trx_orders</code>
+                    </h3>
+                    {effectiveOrder && (
+                      <span className="text-[11px] font-mono text-[#006b57]">
+                        #{effectiveOrder.order_number}
+                      </span>
+                    )}
+                  </div>
+
+                  {!effectiveOrder ? (
+                    <p className="text-xs text-[#667781]">
+                      Select an order from <code className="font-mono">Supabase trx_orders</code> in the Builder panel to send this Flow directly.
+                    </p>
+                  ) : (
+                    <div className="rounded-xl bg-[#f7f8f7] border border-[#e5eae7] p-3 space-y-2.5">
+                      <div className="text-xs text-[#54656f]">
+                        To <span className="font-semibold text-[#111b21]">{effectiveOrder.customer_name}</span>{" "}
+                        (<span className="font-mono">{effectiveOrder.customer_phone}</span>)
+                      </div>
+                      <input
+                        type="text"
+                        value={sendFlowId}
+                        onChange={(e) => setSendFlowId(e.target.value)}
+                        placeholder="Published Flow ID"
+                        aria-label="Published Flow ID for order"
+                        className="w-full min-h-[38px] px-3 rounded-lg border border-[#d5ddd9] bg-white text-xs font-mono text-[#111b21]"
+                      />
+                      <input
+                        type="text"
+                        maxLength={20}
+                        value={sendFlowCta}
+                        onChange={(e) => setSendFlowCta(e.target.value)}
+                        placeholder="Button CTA (max 20 chars)"
+                        aria-label="Flow CTA button text"
+                        className="w-full min-h-[38px] px-3 rounded-lg border border-[#d5ddd9] bg-white text-xs text-[#111b21]"
+                      />
+                      {hasBoundImageKeys && (
+                        <div className="space-y-1">
+                          <label htmlFor="fb-img-fmt" className="text-[11px] text-[#54656f]">
+                            Image payload format
+                          </label>
+                          <select
+                            id="fb-img-fmt"
+                            value={sendImageFormat}
+                            onChange={(e) => setSendImageFormat(e.target.value as FlowImageFormat)}
+                            className="w-full min-h-[36px] px-2.5 rounded-lg border border-[#d5ddd9] bg-white text-xs text-[#111b21]"
+                          >
+                            <option value="raw_base64">Raw Base64 (recommended)</option>
+                            <option value="data_uri">Data URI (data:image/...;base64,...)</option>
+                          </select>
+                        </div>
+                      )}
+                      {referencedDataKeys.length > 0 && (
+                        <p className="text-[10px] text-[#54656f] font-mono break-words">
+                          Payload data: {referencedDataKeys.join(", ")}
+                        </p>
+                      )}
+                      <button
+                        type="button"
+                        disabled={sendingToOrder || !sendFlowId.trim()}
+                        onClick={() => void handleSendFlowToOrder()}
+                        className="w-full min-h-[40px] rounded-lg bg-[#008069] hover:bg-[#006b57] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        <span>
+                          {sendingToOrder
+                            ? "Sending..."
+                            : `Send Flow to #${effectiveOrder.order_number}`}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
                 <div className="pt-3 border-t border-[#e1e6e3] space-y-2.5">
                   <div className="flex items-center justify-between">
                     <h3 className="text-xs font-semibold text-[#111b21]">
@@ -1175,7 +1492,16 @@ export function FlowBuilder({ token, onUnauthorized, onUseFlowInComposer }: Flow
                               </p>
                             </div>
                           </div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {flow.status === "PUBLISHED" && (
+                              <button
+                                type="button"
+                                onClick={() => setSendFlowId(flow.id)}
+                                className="min-h-[34px] px-3 rounded-lg bg-[#008069] text-white text-xs font-medium inline-flex items-center gap-1 hover:bg-[#006b57]"
+                              >
+                                Select for Order
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => onUseFlowInComposer(flow.id)}

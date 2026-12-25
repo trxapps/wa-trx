@@ -38,6 +38,7 @@ export interface TrxOrderItem {
   name?: string;
   title?: string;
   product_name?: string;
+  product_image?: string | null;
   sku?: string;
   quantity?: number;
   qty?: number;

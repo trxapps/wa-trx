@@ -6,6 +6,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  Workflow,
   X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -25,6 +26,7 @@ interface OrdersProps {
   onWaStatusFilterChange: (filter: string) => void;
   onRefresh: () => void;
   onOpenChatWithPhone: (phone: string) => void;
+  onOpenInFlowBuilder?: (orderId: string) => void;
   onConfirmationSent: (conversationId?: string) => void;
   onUnauthorized: () => void;
 }
@@ -55,6 +57,48 @@ function getItemQty(item: TrxOrderItem): number {
   return Number.isFinite(q) && q > 0 ? q : 1;
 }
 
+function getSafeProductImageUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.href;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function OrderItemThumbnail({ src, alt }: { src: unknown; alt: string }) {
+  const safeUrl = getSafeProductImageUrl(src);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+
+  if (!safeUrl || failedUrl === safeUrl) {
+    return (
+      <div
+        className="h-11 w-11 rounded-lg border border-[#e1e6e3] bg-[#f4f6f5] flex items-center justify-center shrink-0"
+        aria-hidden="true"
+      >
+        <Package className="h-4 w-4 text-[#8c9aa2]" />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={safeUrl}
+      alt={alt}
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      onError={() => setFailedUrl(safeUrl)}
+      className="h-11 w-11 rounded-lg object-cover border border-[#e1e6e3] bg-[#f4f6f5] shrink-0"
+    />
+  );
+}
+
 function getWaStatusColor(status: TrxOrder["whatsapp_confirmation_status"]): string {
   if (status === "confirmed") return "text-[#065f46] font-medium";
   if (status === "failed" || status === "rejected") return "text-[#b42318] font-medium";
@@ -73,6 +117,7 @@ export function Orders({
   onWaStatusFilterChange,
   onRefresh,
   onOpenChatWithPhone,
+  onOpenInFlowBuilder,
   onConfirmationSent,
   onUnauthorized,
 }: OrdersProps) {
@@ -347,19 +392,25 @@ export function Orders({
                 <div className="space-y-2 pt-3 border-t border-[#e1e6e3]">
                   <h3 className="text-xs font-semibold text-[#54656f]">Items</h3>
                   <ul className="divide-y divide-[#eff2f0] text-sm">
-                    {selectedOrder.items.map((item, idx) => (
-                      <li key={idx} className="py-2 flex items-start justify-between gap-4">
-                        <span className="text-[#111b21]">
-                          {getItemLabel(item)}{" "}
-                          <span className="text-[#54656f] tabular-nums">×{getItemQty(item)}</span>
-                        </span>
-                        {item.price !== undefined && (
-                          <span className="font-mono text-xs tabular-nums text-[#54656f] shrink-0">
-                            {formatMoney(item.subtotal ?? Number(item.price) * getItemQty(item))}
-                          </span>
-                        )}
-                      </li>
-                    ))}
+                    {selectedOrder.items.map((item, idx) => {
+                      const label = getItemLabel(item);
+                      return (
+                        <li key={idx} className="py-2.5 flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <OrderItemThumbnail src={item.product_image} alt={label} />
+                            <span className="text-[#111b21] leading-snug break-words min-w-0">
+                              {label}{" "}
+                              <span className="text-[#54656f] tabular-nums whitespace-nowrap">×{getItemQty(item)}</span>
+                            </span>
+                          </div>
+                          {item.price !== undefined && (
+                            <span className="font-mono text-xs tabular-nums text-[#54656f] shrink-0">
+                              {formatMoney(item.subtotal ?? Number(item.price) * getItemQty(item))}
+                            </span>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
               )}
@@ -466,6 +517,20 @@ export function Orders({
                       aria-label="Initial screen ID"
                       className="sm:col-span-2 min-h-[42px] px-3 rounded-xl border border-[#d5ddd9] text-xs font-mono text-[#111b21]"
                     />
+                    {onOpenInFlowBuilder && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const id = selectedOrder.id;
+                          setSelectedOrderId(null);
+                          onOpenInFlowBuilder(id);
+                        }}
+                        className="sm:col-span-2 min-h-[38px] px-3 rounded-lg bg-[#e7f6f2] hover:bg-[#d5efe8] text-[#006b57] text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <Workflow className="h-3.5 w-3.5" />
+                        <span>Open this order in Flow Builder</span>
+                      </button>
+                    )}
                   </div>
                 )}
 

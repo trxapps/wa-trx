@@ -9,7 +9,10 @@ export type FlowCategory =
   | "SURVEY"
   | "CONTACT_US";
 
+export type FlowImageFormat = "raw_base64" | "data_uri";
+
 export type FlowComponentType =
+  | "Image"
   | "TextHeading"
   | "TextSubheading"
   | "TextBody"
@@ -41,6 +44,14 @@ export interface FlowComponentDraft {
   options?: FlowOption[];
   footerAction?: "complete" | "navigate";
   nextScreenId?: string;
+  // Image component properties (Meta WhatsApp Flows)
+  src?: string;
+  scaleType?: "contain" | "cover";
+  aspectRatio?: number;
+  altText?: string;
+  width?: number;
+  height?: number;
+  stripDataPrefix?: boolean;
 }
 
 export interface FlowScreenDraft {
