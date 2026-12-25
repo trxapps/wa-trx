@@ -23,6 +23,7 @@ export async function sendOrderConfirmation(
   token: string,
   params: {
     order_id: string;
+    request_id: string;
     mode: "buttons" | "flow" | "text";
     flow_id?: string;
     flow_cta?: string;

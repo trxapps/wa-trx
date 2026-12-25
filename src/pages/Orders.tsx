@@ -40,12 +40,13 @@ const WA_FILTERS = [
 function formatMoney(value: number | string): string {
   const num = Number(value);
   if (!Number.isFinite(num)) return String(value);
-  return `Rp ${new Intl.NumberFormat("id-ID", {
+  return new Intl.NumberFormat("ms-MY", {
+    style: "currency",
+    currency: "MYR",
     minimumFractionDigits: 0,
     maximumFractionDigits: 2,
-  }).format(num)}`;
+  }).format(num);
 }
-
 function getItemLabel(item: TrxOrderItem): string {
   return String(item.product_name ?? item.name ?? item.title ?? item.sku ?? "Item");
 }
@@ -108,6 +109,7 @@ export function Orders({
         token,
         {
           order_id: selectedOrder.id,
+          request_id: crypto.randomUUID(),
           mode: confirmMode,
           flow_id: confirmMode === "flow" ? flowId.trim() : undefined,
           flow_cta: confirmMode === "flow" ? flowCta.trim() || "Konfirmasi Order" : undefined,

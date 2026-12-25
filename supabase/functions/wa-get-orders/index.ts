@@ -12,15 +12,16 @@ Deno.serve(async (req) => {
   if (!auth.ok) return auth.response;
 
   const url = new URL(req.url);
-  const search = (url.searchParams.get("q") ?? "").trim().toLowerCase();
+  const search = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
+  // Remove PostgREST filter syntax characters before constructing the OR expression.
+  const safeSearch = search.replace(/[^\p{L}\p{N}\s+-]/gu, "").replace(/\s+/g, " ").trim();
   const statusFilter = (url.searchParams.get("status") ?? "").trim().toLowerCase();
   const waStatusFilter = (url.searchParams.get("wa_status") ?? "").trim().toLowerCase();
 
   const supabase = getServiceClient();
   let query = supabase
     .from("trx_orders")
-    .select(
-      `
+    .select(`
       id,
       order_number,
       status,
@@ -45,10 +46,8 @@ Deno.serve(async (req) => {
       whatsapp_confirmed_at,
       created_at,
       updated_at
-    `
-    )
-    .order("created_at", { ascending: false })
-    .limit(100);
+    `)
+    .order("created_at", { ascending: false });
 
   if (statusFilter && statusFilter !== "all") {
     query = query.eq("status", statusFilter);
@@ -56,22 +55,19 @@ Deno.serve(async (req) => {
   if (waStatusFilter && waStatusFilter !== "all") {
     query = query.eq("whatsapp_confirmation_status", waStatusFilter);
   }
+  if (safeSearch) {
+    const pattern = `"%${safeSearch}%"`;
+    query = query.or(
+      `order_number.ilike.${pattern},customer_name.ilike.${pattern},customer_phone.ilike.${pattern},shipping_name.ilike.${pattern}`
+    );
+  }
 
-  const { data, error } = await query;
+  // Apply search and status filters in Postgres before the 100-row page limit.
+  const { data, error } = await query.limit(100);
 
   if (error) {
     return errorResponse(req, "DB_ERROR", error.message || "Could not load orders.", 500);
   }
 
-  const orders = (data ?? []).filter((order) => {
-    if (!search) return true;
-    return (
-      String(order.order_number ?? "").toLowerCase().includes(search) ||
-      String(order.customer_name ?? "").toLowerCase().includes(search) ||
-      String(order.customer_phone ?? "").toLowerCase().includes(search) ||
-      String(order.shipping_name ?? "").toLowerCase().includes(search)
-    );
-  });
-
-  return jsonResponse(req, { ok: true, orders });
+  return jsonResponse(req, { ok: true, orders: data ?? [] });
 });

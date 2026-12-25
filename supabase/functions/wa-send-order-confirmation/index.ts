@@ -2,45 +2,69 @@ import { requireSession } from "../_shared/auth.ts";
 import { handleCorsPreflight } from "../_shared/cors.ts";
 import { errorResponse, jsonResponse, methodNotAllowed, readJsonBody } from "../_shared/http.ts";
 import { ensureConversationForContact, getMetaConfig, sendMetaMessage } from "../_shared/meta.ts";
+import { formatMYRAmount, normalizeWhatsAppPhone } from "../_shared/order-utils.ts";
 import { getServiceClient } from "../_shared/supabase.ts";
-
-function normalizeWhatsAppPhone(input: string): string | null {
-  let digits = input.replace(/\D/g, "");
-  if (digits.startsWith("08")) {
-    digits = `62${digits.slice(1)}`;
-  }
-  if (digits.length < 7 || digits.length > 15) return null;
-  return digits;
-}
-
-function formatIdrAmount(value: number | string): string {
-  const num = Number(value);
-  if (!Number.isFinite(num)) return String(value);
-  return new Intl.NumberFormat("id-ID", {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 2,
-  }).format(num);
-}
 
 function buildOrderSummaryText(order: Record<string, unknown>, customMessage?: string): string {
   if (customMessage?.trim()) return customMessage.trim().slice(0, 1024);
 
   const items = Array.isArray(order.items) ? order.items : [];
   const itemCount = items.reduce((sum, item) => {
-    const qty = Number((item as Record<string, unknown>)?.quantity ?? (item as Record<string, unknown>)?.qty ?? 1);
+    const row = item as Record<string, unknown>;
+    const qty = Number(row?.quantity ?? row?.qty ?? 1);
     return sum + (Number.isFinite(qty) && qty > 0 ? qty : 1);
   }, 0);
 
-  const lines = [
+  return [
     `Halo ${String(order.customer_name ?? "")},`,
     `Konfirmasi pesanan #${String(order.order_number ?? "")}:`,
-    `- Total: Rp ${formatIdrAmount(order.total_amount as number | string)}`,
+    `- Total: ${formatMYRAmount(order.total_amount as number | string)}`,
     `- Item: ${itemCount || items.length} produk`,
     `- Pengiriman: ${String(order.shipping_method ?? "-")}`,
     `- Alamat: ${String(order.shipping_address ?? "-")}`,
-  ];
+  ].join("\n").slice(0, 1024);
+}
 
-  return lines.join("\n").slice(0, 1024);
+function duplicateRequestResponse(
+  req: Request,
+  existing: {
+    conversation_id: string;
+    wamid: string | null;
+    message_status: string;
+    error_message: string | null;
+    raw_metadata: unknown;
+  },
+  orderId: string
+): Response {
+  const metadata = existing.raw_metadata as Record<string, unknown> | null;
+  if (metadata?.order_id !== orderId) {
+    return errorResponse(req, "IDEMPOTENCY_KEY_REUSED", "request_id has already been used for another order.", 409);
+  }
+
+  if (["accepted", "sent", "delivered", "read"].includes(existing.message_status)) {
+    return jsonResponse(req, {
+      ok: true,
+      duplicate: true,
+      wamid: existing.wamid,
+      conversation_id: existing.conversation_id,
+    });
+  }
+
+  if (existing.message_status === "pending") {
+    return errorResponse(
+      req,
+      "REQUEST_IN_PROGRESS",
+      "This request is already reserved or its delivery result is unknown. Do not resend with the same request_id.",
+      409
+    );
+  }
+
+  return errorResponse(
+    req,
+    "REQUEST_ALREADY_FAILED",
+    existing.error_message ?? "This request already failed. Use a new request_id for an intentional retry.",
+    409
+  );
 }
 
 Deno.serve(async (req) => {
@@ -53,6 +77,7 @@ Deno.serve(async (req) => {
 
   const parsed = await readJsonBody<{
     order_id?: unknown;
+    request_id?: unknown;
     mode?: unknown;
     flow_id?: unknown;
     flow_cta?: unknown;
@@ -65,6 +90,7 @@ Deno.serve(async (req) => {
   }
 
   const orderId = typeof parsed.data.order_id === "string" ? parsed.data.order_id.trim() : "";
+  const requestId = typeof parsed.data.request_id === "string" ? parsed.data.request_id.trim() : "";
   const mode =
     parsed.data.mode === "flow"
       ? "flow"
@@ -82,19 +108,11 @@ Deno.serve(async (req) => {
   if (!orderId) {
     return errorResponse(req, "VALIDATION_ERROR", "order_id is required.", 400);
   }
-
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) {
+    return errorResponse(req, "VALIDATION_ERROR", "A UUID v4 request_id is required.", 400);
+  }
   if (mode === "flow" && !flowId) {
     return errorResponse(req, "VALIDATION_ERROR", "flow_id is required when mode is 'flow'.", 400);
-  }
-
-  const metaConfig = getMetaConfig();
-  if (!metaConfig) {
-    return errorResponse(
-      req,
-      "WHATSAPP_NOT_CONFIGURED",
-      "Configure WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID in Supabase Edge Function Secrets.",
-      503
-    );
   }
 
   const supabase = getServiceClient();
@@ -108,9 +126,22 @@ Deno.serve(async (req) => {
     return errorResponse(req, "NOT_FOUND", "Order not found.", 404);
   }
 
+  const { data: previousRequest, error: previousRequestError } = await supabase
+    .from("wa_messages")
+    .select("conversation_id, wamid, message_status, error_message, raw_metadata")
+    .eq("client_request_id", requestId)
+    .maybeSingle();
+
+  if (previousRequestError) {
+    return errorResponse(req, "DB_ERROR", "Could not check request idempotency.", 500);
+  }
+  if (previousRequest) {
+    return duplicateRequestResponse(req, previousRequest, order.id);
+  }
+
   const recipient = normalizeWhatsAppPhone(String(order.customer_phone ?? ""));
   if (!recipient) {
-    await supabase
+    const { error: invalidPhoneUpdateError } = await supabase
       .from("trx_orders")
       .update({
         whatsapp_confirmation_status: "failed",
@@ -118,7 +149,20 @@ Deno.serve(async (req) => {
       })
       .eq("id", order.id);
 
+    if (invalidPhoneUpdateError) {
+      return errorResponse(req, "DB_ERROR", "Could not record the invalid customer phone.", 500);
+    }
     return errorResponse(req, "VALIDATION_ERROR", "Order customer_phone is not a valid WhatsApp phone number.", 400);
+  }
+
+  const metaConfig = getMetaConfig();
+  if (!metaConfig) {
+    return errorResponse(
+      req,
+      "WHATSAPP_NOT_CONFIGURED",
+      "Configure WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID in Supabase Edge Function Secrets.",
+      503
+    );
   }
 
   const summaryBody = buildOrderSummaryText(order as Record<string, unknown>, customMessage);
@@ -167,7 +211,6 @@ Deno.serve(async (req) => {
       footer: { text: "Balas via formulir konfirmasi" },
       action: { name: "flow", parameters },
     };
-
     metaPayload = {
       messaging_product: "whatsapp",
       recipient_type: "individual",
@@ -188,7 +231,6 @@ Deno.serve(async (req) => {
         ],
       },
     };
-
     metaPayload = {
       messaging_product: "whatsapp",
       recipient_type: "individual",
@@ -198,33 +240,103 @@ Deno.serve(async (req) => {
     };
   }
 
-  const { conversationId } = await ensureConversationForContact(
-    supabase,
-    recipient,
-    String(order.customer_name ?? "")
-  );
+  let conversationId: string;
+  try {
+    ({ conversationId } = await ensureConversationForContact(
+      supabase,
+      recipient,
+      String(order.customer_name ?? "")
+    ));
+  } catch (error) {
+    return errorResponse(
+      req,
+      "DB_ERROR",
+      error instanceof Error ? error.message : "Could not prepare the WhatsApp conversation.",
+      500
+    );
+  }
 
-  const result = await sendMetaMessage(metaConfig, metaPayload);
+  const { data: reservedMessage, error: reserveError } = await supabase
+    .from("wa_messages")
+    .insert({
+      conversation_id: conversationId,
+      client_request_id: requestId,
+      direction: "outbound",
+      message_type: messageType,
+      message_content: storedContent,
+      message_status: "pending",
+      raw_metadata: {
+        order_id: order.id,
+        order_number: order.order_number,
+        flow_token: flowToken,
+        request_id: requestId,
+      },
+    })
+    .select("id")
+    .single();
+
+  if (reserveError || !reservedMessage) {
+    if (reserveError?.code === "23505") {
+      const { data: duplicate, error: duplicateError } = await supabase
+        .from("wa_messages")
+        .select("conversation_id, wamid, message_status, error_message, raw_metadata")
+        .eq("client_request_id", requestId)
+        .maybeSingle();
+
+      if (!duplicateError && duplicate) {
+        return duplicateRequestResponse(req, duplicate, order.id);
+      }
+    }
+    return errorResponse(req, "DB_ERROR", "Could not reserve this WhatsApp send request.", 500);
+  }
+
+  let result: Awaited<ReturnType<typeof sendMetaMessage>>;
+  try {
+    result = await sendMetaMessage(metaConfig, metaPayload);
+  } catch {
+    // Keep the reservation pending: the provider may have accepted the request before
+    // the connection failed, so an automatic retry could send the same message twice.
+    await supabase
+      .from("wa_messages")
+      .update({ error_message: "Delivery status unknown after network failure; verify before retrying." })
+      .eq("id", reservedMessage.id);
+
+    return errorResponse(
+      req,
+      "DELIVERY_STATUS_UNKNOWN",
+      "WhatsApp delivery status is unknown. Verify the conversation before sending a new request.",
+      502
+    );
+  }
+
   const nowIso = new Date().toISOString();
+  const { error: messageUpdateError } = await supabase
+    .from("wa_messages")
+    .update({
+      wamid: result.wamid ?? null,
+      message_status: result.ok ? "accepted" : "failed",
+      raw_metadata: {
+        order_id: order.id,
+        order_number: order.order_number,
+        flow_token: flowToken,
+        request_id: requestId,
+        api_response: result.raw ?? null,
+      },
+      error_message: result.errorMessage ?? null,
+      updated_at: nowIso,
+    })
+    .eq("id", reservedMessage.id);
 
-  await supabase.from("wa_messages").insert({
-    conversation_id: conversationId,
-    wamid: result.wamid ?? null,
-    direction: "outbound",
-    message_type: messageType,
-    message_content: storedContent,
-    message_status: result.ok ? "accepted" : "failed",
-    raw_metadata: {
-      order_id: order.id,
-      order_number: order.order_number,
-      flow_token: flowToken,
-      api_response: result.raw ?? null,
-    },
-    error_message: result.errorMessage ?? null,
-    created_at: nowIso,
-  });
+  if (messageUpdateError) {
+    return errorResponse(
+      req,
+      "DB_SYNC_ERROR",
+      "WhatsApp was contacted, but the message record could not be finalized. Do not resend this request.",
+      500
+    );
+  }
 
-  await supabase
+  const { error: conversationUpdateError } = await supabase
     .from("wa_conversations")
     .update({
       last_message_at: nowIso,
@@ -234,9 +346,16 @@ Deno.serve(async (req) => {
     })
     .eq("id", conversationId);
 
-  // Sync status back to public.trx_orders respecting its exact check constraints:
-  // whatsapp_confirmation_status: pending | queued | sent | delivered | read | failed | confirmed | rejected
-  // whatsapp_flow_status: not_started | sent | opened | submitted | confirmed | rejected | failed
+  if (conversationUpdateError) {
+    return errorResponse(
+      req,
+      "DB_SYNC_ERROR",
+      "The message result was recorded, but the conversation summary could not be updated.",
+      500,
+      { delivery_status: result.ok ? "accepted" : "failed", conversation_id: conversationId }
+    );
+  }
+
   const orderUpdate: Record<string, unknown> = result.ok
     ? {
         whatsapp_confirmation_status: "queued",
@@ -250,12 +369,22 @@ Deno.serve(async (req) => {
         ...(mode === "flow" ? { whatsapp_flow_status: "failed" } : {}),
       };
 
-  const { data: updatedOrder } = await supabase
+  const { data: updatedOrder, error: orderUpdateError } = await supabase
     .from("trx_orders")
     .update(orderUpdate)
     .eq("id", order.id)
     .select("*")
     .single();
+
+  if (orderUpdateError || !updatedOrder) {
+    return errorResponse(
+      req,
+      "DB_SYNC_ERROR",
+      "The WhatsApp message result was recorded, but trx_orders could not be synchronized. Do not resend this request.",
+      500,
+      { delivery_status: result.ok ? "accepted" : "failed", conversation_id: conversationId }
+    );
+  }
 
   if (!result.ok) {
     return errorResponse(
