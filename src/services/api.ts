@@ -1,8 +1,8 @@
 const supabaseUrl = "https://axednjikcambzbkxyqpp.supabase.co";
 const supabasePublishedKey = "sb_publishable_Vysddy5_b0uZ3iKgnkDTIw_X5O1pBEd";
 
-const SUPABASE_URL = supabaseUrl.replace(/\/$/, "");
-const SUPABASE_PUBLISHABLE_KEY = supabasePublishedKey;
+export const SUPABASE_URL = supabaseUrl.replace(/\/$/, "");
+export const SUPABASE_PUBLISHABLE_KEY = supabasePublishedKey;
 
 export const isSupabaseConfigured = Boolean(SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY);
 

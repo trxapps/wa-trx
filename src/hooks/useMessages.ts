@@ -2,8 +2,6 @@ import { useCallback, useEffect, useState } from "react";
 import { fetchMessages } from "../services/whatsapp";
 import type { ConversationDetail, MessageItem } from "../types/whatsapp";
 
-const POLL_INTERVAL_MS = 5000;
-
 export function useMessages(
   token: string | null,
   conversationId: string | null,
@@ -40,10 +38,6 @@ export function useMessages(
       return;
     }
     void load(false);
-    const timer = window.setInterval(() => {
-      void load(true);
-    }, POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
   }, [token, conversationId, load]);
 
   return {

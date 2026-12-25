@@ -2,6 +2,7 @@ import { MessageSquare, PenSquare, Settings as SettingsIcon } from "lucide-react
 import { useState } from "react";
 import { MessageComposer } from "./components/composer/MessageComposer";
 import { useConversations } from "./hooks/useConversations";
+import { useInboxRealtime } from "./hooks/useInboxRealtime";
 import { useMessages } from "./hooks/useMessages";
 import { useSession } from "./hooks/useSession";
 import { ChatDetail } from "./pages/ChatDetail";
@@ -50,6 +51,11 @@ export default function App() {
     refresh: refreshMsgs,
     silentRefresh: silentRefreshMsgs,
   } = useMessages(token, selectedConversationId, handleUnauthorized);
+
+  useInboxRealtime(Boolean(token), () => {
+    void silentRefreshConvs();
+    void silentRefreshMsgs();
+  });
 
   if (bootstrapping) {
     return (
